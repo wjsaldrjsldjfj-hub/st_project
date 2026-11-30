@@ -1,96 +1,134 @@
+
 import os
 import glob
 import numpy as np
 import pandas as pd
 import streamlit as st
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
-# ==========================================
-# 기본 설정
-# ==========================================
-
+# ---------------------------------------------------------
+# 페이지 설정
+# ---------------------------------------------------------
 st.set_page_config(
-    page_title="따릉이와 강수량 분석",
+    page_title="따릉이 대여량과 강수량 분석",
     page_icon="🚲",
     layout="wide"
 )
 
 st.title("🚲 비가 따릉이 대여 건수에 영향을 미칠까?")
+st.markdown(
+    "서울의 날짜별 따릉이 대여 건수와 기상청 강수량 자료를 결합해 "
+    "날짜에 따른 대여량 변화와 비가 온 날의 대여량 변화를 비교합니다."
+)
 
-st.markdown("""
-서울시 따릉이 대여 자료와 기상청 강수량 자료를 이용하여
-날짜별 대여 건수의 변화와 강수량에 따른 대여 건수의 관계를 분석합니다.
-""")
-
-
-# ==========================================
-# 데이터 파일 자동 찾기
-# ==========================================
-
-def read_csv_auto(path, nrows=None):
-    for encoding in ["cp949", "utf-8-sig", "utf-8"]:
-        try:
-            return pd.read_csv(path, encoding=encoding, nrows=nrows)
-        except Exception:
-            pass
-    raise ValueError(f"CSV 파일을 읽을 수 없습니다: {path}")
+# ---------------------------------------------------------
+# 데이터 파일 찾기
+# ---------------------------------------------------------
+BIKE_FILENAME = "서울특별시 공공자전거 일별 대여건수_26.1-6.csv"
+RAIN_FILENAME = "OBS_ASOS_TIM_20261127133619.csv"
 
 
-def find_csv(required_columns):
-    roots = [
+def find_data_file(exact_name, patterns, required_columns):
+    search_roots = [
         os.getcwd(),
         os.path.dirname(os.path.abspath(__file__))
     ]
 
-    files = []
+    candidates = []
 
-    for root in roots:
-        files.extend(
-            glob.glob(os.path.join(root, "**", "*.csv"), recursive=True)
+    if os.path.exists(exact_name):
+        candidates.append(exact_name)
+
+    for root in search_roots:
+        for pattern in patterns:
+            candidates.extend(
+                glob.glob(
+                    os.path.join(root, pattern),
+                    recursive=True
+                )
+            )
+
+        candidates.extend(
+            glob.glob(
+                os.path.join(root, "**", "*.csv"),
+                recursive=True
+            )
         )
 
-    files = list(dict.fromkeys(files))
+    candidates = list(dict.fromkeys(candidates))
 
-    for path in files:
-        try:
-            header = read_csv_auto(path, nrows=0)
-            columns = [str(c).strip() for c in header.columns]
+    # 파일 이름에 관련 단어가 있는 파일을 우선 탐색
+    candidates.sort(
+        key=lambda p: (
+            0 if any(word in os.path.basename(p) for word in ["공공자전거", "OBS_ASOS"]) else 1
+        )
+    )
 
-            if all(c in columns for c in required_columns):
-                return path
-
-        except Exception:
+    for path in candidates:
+        if not os.path.isfile(path):
             continue
+
+        for encoding in ["cp949", "utf-8-sig", "utf-8"]:
+            try:
+                header = pd.read_csv(
+                    path,
+                    encoding=encoding,
+                    nrows=0
+                ).columns.tolist()
+
+                if all(col in header for col in required_columns):
+                    return path
+
+            except Exception:
+                continue
 
     return None
 
 
-# ==========================================
-# 데이터 불러오기
-# ==========================================
+def read_csv_auto(path):
+    for encoding in ["cp949", "utf-8-sig", "utf-8"]:
+        try:
+            return pd.read_csv(path, encoding=encoding)
+        except Exception:
+            continue
+
+    raise ValueError(f"CSV 파일을 읽을 수 없습니다: {path}")
+
 
 @st.cache_data
 def load_data():
 
-    bike_path = find_csv(["대여일자", "대여건수"])
-    rain_path = find_csv(["일시", "강수량(mm)"])
+    bike_path = find_data_file(
+        BIKE_FILENAME,
+        ["*공공자전거*대여건수*.csv", "*대여건수*.csv"],
+        ["대여일자", "대여건수"]
+    )
+
+    rain_path = find_data_file(
+        RAIN_FILENAME,
+        ["OBS_ASOS_TIM_*.csv", "*강수량*.csv"],
+        ["일시", "강수량(mm)"]
+    )
 
     if bike_path is None:
         raise FileNotFoundError(
             "따릉이 CSV를 찾지 못했습니다. "
-            "대여일자와 대여건수 열이 있는 파일을 확인해 주세요."
+            "대여일자와 대여건수 열이 있는 CSV를 프로젝트에 넣어 주세요."
         )
 
     if rain_path is None:
         raise FileNotFoundError(
-            "강수량 CSV를 찾지 못했습니다. "
-            "일시와 강수량(mm) 열이 있는 파일을 확인해 주세요."
+            "시간별 강수량 CSV를 찾지 못했습니다. "
+            "일시와 강수량(mm) 열이 있는 CSV를 프로젝트에 넣어 주세요."
         )
 
-    # 따릉이 데이터
-    bike = read_csv_auto(bike_path)
+    # -----------------------------------------------------
+    # 따릉이 자료
+    # -----------------------------------------------------
+    bike_raw = read_csv_auto(bike_path)
 
-    bike = bike[["대여일자", "대여건수"]].copy()
+    bike = bike_raw[["대여일자", "대여건수"]].copy()
 
     bike["날짜"] = pd.to_datetime(
         bike["대여일자"],
@@ -115,10 +153,12 @@ def load_data():
         .reset_index(drop=True)
     )
 
-    # 기상청 시간별 강수량 데이터
-    rain = read_csv_auto(rain_path)
+    # -----------------------------------------------------
+    # 기상청 시간별 강수량 자료
+    # -----------------------------------------------------
+    rain_raw = read_csv_auto(rain_path)
 
-    rain = rain[["일시", "강수량(mm)"]].copy()
+    rain = rain_raw[["일시", "강수량(mm)"]].copy()
 
     rain["관측시각"] = pd.to_datetime(
         rain["일시"],
@@ -136,7 +176,8 @@ def load_data():
 
     rain["날짜"] = rain["관측시각"].dt.normalize()
 
-    # 날짜별 강수량 합계
+    # 하루 강수량 합계 계산
+    # 관측값이 모두 결측인 날짜는 0mm로 바꾸지 않음
     rain_sum = (
         rain.groupby("날짜")["강수량(mm)"]
         .sum(min_count=1)
@@ -147,24 +188,20 @@ def load_data():
         .count()
     )
 
-    rain_rows = (
-        rain.groupby("날짜")["강수량(mm)"]
-        .size()
-    )
-
     rain_daily = pd.concat(
-        [rain_sum, rain_count, rain_rows],
+        [rain_sum, rain_count],
         axis=1
     ).reset_index()
 
     rain_daily.columns = [
         "날짜",
         "강수량(mm)",
-        "유효 시간 관측 수",
-        "시간 자료 행 수"
+        "유효 시간 관측 수"
     ]
 
-    # 두 데이터 결합
+    # -----------------------------------------------------
+    # 두 자료 결합
+    # -----------------------------------------------------
     merged = pd.merge(
         bike,
         rain_daily,
@@ -183,13 +220,22 @@ try:
     bike, rain_daily, merged, bike_path, rain_path = load_data()
 
 except Exception as e:
-    st.error(f"데이터를 불러오는 중 문제가 발생했습니다.\n\n{e}")
+    st.error(
+        f"데이터를 불러오는 중 문제가 발생했습니다.\n\n{e}"
+    )
+
+    st.info(
+        "main.py와 두 CSV 파일을 같은 프로젝트 폴더에 넣고 "
+        "파일 이름과 열 이름을 확인해 주세요."
+    )
+
     st.stop()
 
 
-# ==========================================
+# ---------------------------------------------------------
 # 날짜별 회귀분석
-# ==========================================
+# ---------------------------------------------------------
+bike = bike.copy()
 
 bike["경과일"] = (
     bike["날짜"] - bike["날짜"].min()
@@ -199,7 +245,7 @@ x_date = bike["경과일"].to_numpy(dtype=float)
 y_date = bike["대여건수"].to_numpy(dtype=float)
 
 if len(bike) < 2:
-    st.error("날짜별 데이터가 2개 이상 필요합니다.")
+    st.error("날짜별 회귀분석을 하려면 데이터가 2일 이상 필요합니다.")
     st.stop()
 
 date_slope, date_intercept = np.polyfit(
@@ -212,18 +258,16 @@ date_pred = (
     date_slope * x_date + date_intercept
 )
 
-date_r = np.corrcoef(
-    x_date,
-    y_date
-)[0, 1]
+date_r = float(
+    np.corrcoef(x_date, y_date)[0, 1]
+)
 
 date_r2 = date_r ** 2
 
 
-# ==========================================
+# ---------------------------------------------------------
 # 강수량 회귀분석
-# ==========================================
-
+# ---------------------------------------------------------
 rain_valid = merged.dropna(
     subset=["강수량(mm)", "대여건수"]
 ).copy()
@@ -233,7 +277,9 @@ rain_valid = rain_valid[
 ]
 
 if len(rain_valid) < 2:
-    st.error("강수량과 대여 건수가 함께 있는 날짜가 부족합니다.")
+    st.error(
+        "강수량과 대여 건수가 함께 있는 날짜가 2일 미만입니다."
+    )
     st.stop()
 
 x_rain = rain_valid["강수량(mm)"].to_numpy(dtype=float)
@@ -245,124 +291,188 @@ rain_slope, rain_intercept = np.polyfit(
     1
 )
 
-rain_r = np.corrcoef(
-    x_rain,
-    y_rain
-)[0, 1]
+rain_r = float(
+    np.corrcoef(x_rain, y_rain)[0, 1]
+)
 
 rain_r2 = rain_r ** 2
 
 
-# ==========================================
-# 데이터 요약
-# ==========================================
-
-st.divider()
-st.header("📊 분석 자료 요약")
-
+# ---------------------------------------------------------
+# 자료 요약
+# ---------------------------------------------------------
 start_date = bike["날짜"].min()
 end_date = bike["날짜"].max()
 
-missing_days = merged["강수량(mm)"].isna().sum()
-
-c1, c2, c3, c4 = st.columns(4)
-
-c1.metric(
-    "분석 시작일",
-    start_date.strftime("%Y년 %m월 %d일")
+missing_rain_days = int(
+    merged["강수량(mm)"].isna().sum()
 )
 
-c2.metric(
-    "분석 종료일",
-    end_date.strftime("%Y년 %m월 %d일")
+st.subheader("분석 자료 한눈에 보기")
+
+info1, info2, info3, info4 = st.columns(4)
+
+info1.metric(
+    "따릉이 자료 기간",
+    f"{start_date:%Y.%m.%d} ~ {end_date:%Y.%m.%d}"
 )
 
-c3.metric(
-    "따릉이 관측 날짜",
+info2.metric(
+    "따릉이 날짜 수",
     f"{len(bike):,}일"
 )
 
-c4.metric(
+info3.metric(
+    "강수량과 결합된 날짜",
+    f"{len(rain_valid):,}일"
+)
+
+info4.metric(
     "강수량 결측 날짜",
-    f"{missing_days:,}일"
+    f"{missing_rain_days:,}일"
 )
 
 st.caption(
-    "따릉이 자료와 기상청 자료를 날짜 기준으로 결합했습니다. "
-    "강수량이 없는 날짜는 0mm로 임의 변경하지 않았습니다."
+    "자료 출처: 서울시 공공자전거 일별 대여 건수, "
+    "기상청 서울(108) 시간별 강수량. "
+    "강수량이 확인되지 않는 날짜는 0mm로 처리하지 않았습니다."
 )
 
-
-# ==========================================
-# 그래프 1. 날짜별 대여 건수
-# ==========================================
-
 st.divider()
-st.header("1. 날짜별 따릉이 대여 건수 변화")
 
-st.markdown("""
-이 그래프는 날짜에 따라 따릉이 대여 건수가 어떻게 변했는지 보여줍니다.
 
-- 파란색 선: 실제 따릉이 대여 건수
-- 빨간색 점선: 날짜에 따른 선형 회귀선
-- 가로축: 날짜
-- 세로축: 하루 대여 건수
-""")
+# =========================================================
+# 그래프 1. 날짜별 대여 건수 + 회귀선 + 강수량
+# =========================================================
+st.header("1. 날짜별 따릉이 대여 건수와 강수량 변화")
 
-fig_date = go.Figure()
+st.markdown(
+    """
+    **이 그래프는 날짜별 따릉이 대여 건수와 강수량을 함께 비교합니다.**
 
+    - 파란색 선: 실제 따릉이 대여 건수
+    - 빨간색 점선: 날짜에 따른 대여 건수 선형 회귀선
+    - 초록색 막대: 하루 강수량 합계
+    - 왼쪽 세로축: 따릉이 대여 건수(건)
+    - 오른쪽 세로축: 하루 강수량(mm)
+
+    강수량 막대가 높은 날짜에 대여 건수가 어떻게 변하는지 비교해 보세요.
+    """
+)
+
+# 두 개의 세로축을 사용하는 그래프
+fig_date = make_subplots(
+    specs=[[{"secondary_y": True}]]
+)
+
+# 강수량 막대
+rain_plot = merged.dropna(
+    subset=["강수량(mm)"]
+).copy()
+
+fig_date.add_trace(
+    go.Bar(
+        x=rain_plot["날짜"],
+        y=rain_plot["강수량(mm)"],
+        name="하루 강수량",
+        marker=dict(
+            color="rgba(46, 160, 90, 0.45)"
+        ),
+        opacity=0.8,
+        customdata=rain_plot["날짜"].dt.strftime(
+            "%Y년 %m월 %d일"
+        ),
+        hovertemplate=(
+            "날짜: %{customdata}"
+            "<br>하루 강수량: %{y:.1f}mm"
+            "<extra></extra>"
+        )
+    ),
+    secondary_y=True
+)
+
+# 실제 따릉이 대여 건수
 fig_date.add_trace(
     go.Scatter(
         x=bike["날짜"],
         y=bike["대여건수"],
         mode="lines+markers",
         name="실제 대여 건수",
-        line=dict(width=2),
+        line=dict(
+            color="#2878D0",
+            width=2
+        ),
         marker=dict(size=4),
         customdata=bike["날짜"].dt.strftime(
             "%Y년 %m월 %d일"
         ),
         hovertemplate=(
-            "날짜: %{customdata}<br>"
-            "대여 건수: %{y:,.0f}건"
+            "날짜: %{customdata}"
+            "<br>따릉이 대여 건수: %{y:,.0f}건"
             "<extra></extra>"
         )
-    )
+    ),
+    secondary_y=False
 )
 
+# 날짜별 회귀선
 fig_date.add_trace(
     go.Scatter(
         x=bike["날짜"],
         y=date_pred,
         mode="lines",
-        name="회귀선",
+        name="대여 건수 회귀선",
         line=dict(
-            color="red",
+            color="#E45756",
             width=3,
             dash="dash"
+        ),
+        hovertemplate=(
+            "회귀선 예측 대여 건수: %{y:,.0f}건"
+            "<extra></extra>"
         )
-    )
+    ),
+    secondary_y=False
 )
 
 fig_date.update_layout(
-    title="날짜별 따릉이 대여 건수와 회귀선",
-    xaxis_title="날짜",
-    yaxis_title="대여 건수(건)",
-    height=600,
+    title="날짜별 따릉이 대여 건수와 강수량 비교",
+    height=650,
     hovermode="x unified",
-    xaxis=dict(
-        tickformat="%-m월 %-d일",
-        dtick=7 * 24 * 60 * 60 * 1000,
-        tickangle=-45
-    ),
-    yaxis=dict(
-        tickformat=",d",
-        rangemode="tozero"
-    ),
+    barmode="overlay",
     legend=dict(
         orientation="h",
-        y=1.12
+        y=1.12,
+        x=0
+    ),
+    margin=dict(
+        l=20,
+        r=30,
+        t=90,
+        b=80
+    ),
+    xaxis=dict(
+        title="날짜",
+        tickformat="%-m월 %-d일",
+        dtick=7 * 24 * 60 * 60 * 1000,
+        tickangle=-45,
+        showgrid=True
     )
+)
+
+fig_date.update_yaxes(
+    title_text="따릉이 대여 건수(건)",
+    tickformat=",d",
+    rangemode="tozero",
+    gridcolor="#E8EDF3",
+    secondary_y=False
+)
+
+fig_date.update_yaxes(
+    title_text="하루 강수량(mm)",
+    rangemode="tozero",
+    showgrid=False,
+    secondary_y=True
 )
 
 st.plotly_chart(
@@ -370,38 +480,79 @@ st.plotly_chart(
     use_container_width=True
 )
 
-st.subheader("날짜별 회귀분석 결과")
-
-a, b, c, d = st.columns(4)
-
-a.metric("기울기", f"{date_slope:,.2f}")
-b.metric("절편", f"{date_intercept:,.2f}")
-c.metric("상관계수", f"{date_r:.3f}")
-d.metric("결정계수 R²", f"{date_r2:.3f}")
-
-st.info(
-    f"회귀식: 대여 건수 = {date_slope:,.2f} × 경과일 "
-    f"+ {date_intercept:,.2f}\n\n"
-    f"결정계수는 {date_r2:.3f}이며, 날짜에 따른 선형 추세가 "
-    f"대여 건수 변화의 약 {date_r2 * 100:.1f}%를 설명합니다."
+st.caption(
+    "그래프를 읽을 때 왼쪽 축은 대여 건수, 오른쪽 축은 강수량이라는 점에 주의하세요. "
+    "두 축의 숫자 크기는 서로 다른 단위입니다."
 )
 
 
-# ==========================================
-# 그래프 2. 강수량과 대여 건수
-# ==========================================
+# ---------------------------------------------------------
+# 날짜별 회귀분석 결과
+# ---------------------------------------------------------
+st.markdown("**날짜에 따른 대여 건수 회귀분석 결과**")
+
+d1, d2, d3, d4 = st.columns(4)
+
+d1.metric(
+    "기울기",
+    f"{date_slope:,.2f}건/일"
+)
+
+d2.metric(
+    "절편",
+    f"{date_intercept:,.2f}"
+)
+
+d3.metric(
+    "상관계수",
+    f"{date_r:.3f}"
+)
+
+d4.metric(
+    "결정계수 R²",
+    f"{date_r2:.3f}"
+)
+
+if date_slope > 0:
+    date_trend = (
+        f"하루가 지날 때마다 회귀선의 예측 대여 건수가 "
+        f"약 {abs(date_slope):,.0f}건 증가하는 추세입니다."
+    )
+elif date_slope < 0:
+    date_trend = (
+        f"하루가 지날 때마다 회귀선의 예측 대여 건수가 "
+        f"약 {abs(date_slope):,.0f}건 감소하는 추세입니다."
+    )
+else:
+    date_trend = "날짜에 따른 뚜렷한 선형 증가 또는 감소 추세가 없습니다."
+
+st.info(
+    f"회귀식: 대여 건수 예측값 = "
+    f"{date_slope:,.2f} × 경과일 + {date_intercept:,.2f}\n\n"
+    f"{date_trend} "
+    f"결정계수 R²={date_r2:.3f}은 날짜에 따른 선형 추세가 "
+    f"대여 건수 변동의 약 {date_r2 * 100:.1f}%를 설명한다는 뜻입니다. "
+    "이 결과만으로 기온이나 계절 등 다른 원인을 구분할 수는 없습니다."
+)
 
 st.divider()
+
+
+# =========================================================
+# 그래프 2. 강수량과 대여 건수 산점도 + 회귀선
+# =========================================================
 st.header("2. 강수량과 따릉이 대여 건수의 관계")
 
-st.markdown("""
-이 그래프는 비가 내린 양과 따릉이 대여 건수 사이의 관계를 보여줍니다.
+st.markdown(
+    """
+    **이 그래프는 하루 강수량과 같은 날짜의 따릉이 대여 건수 사이의 관계를 보여 줍니다.**
 
-- 점 하나는 하루의 관측값입니다.
-- 가로축은 하루 강수량 합계(mm)입니다.
-- 세로축은 하루 따릉이 대여 건수입니다.
-- 빨간색 선은 두 변수의 선형 회귀선입니다.
-""")
+    - 점 하나는 하루의 관측값입니다.
+    - 가로축은 하루 강수량 합계(mm)입니다.
+    - 세로축은 따릉이 대여 건수(건)입니다.
+    - 빨간색 선은 선형 회귀선입니다.
+    """
+)
 
 line_x = np.linspace(
     float(x_rain.min()),
@@ -423,15 +574,16 @@ fig_rain.add_trace(
         name="실제 관측값",
         marker=dict(
             size=9,
-            opacity=0.75
+            opacity=0.78,
+            color="#2878D0"
         ),
         customdata=rain_valid["날짜"].dt.strftime(
             "%Y년 %m월 %d일"
         ),
         hovertemplate=(
-            "날짜: %{customdata}<br>"
-            "강수량: %{x:.1f}mm<br>"
-            "대여 건수: %{y:,.0f}건"
+            "날짜: %{customdata}"
+            "<br>하루 강수량: %{x:.1f}mm"
+            "<br>따릉이 대여 건수: %{y:,.0f}건"
             "<extra></extra>"
         )
     )
@@ -442,10 +594,14 @@ fig_rain.add_trace(
         x=line_x,
         y=line_y,
         mode="lines",
-        name="회귀선",
+        name="선형 회귀선",
         line=dict(
-            color="red",
+            color="#E45756",
             width=3
+        ),
+        hovertemplate=(
+            "회귀선 예측 대여 건수: %{y:,.0f}건"
+            "<extra></extra>"
         )
     )
 )
@@ -454,18 +610,27 @@ fig_rain.update_layout(
     title="하루 강수량과 따릉이 대여 건수의 관계",
     xaxis_title="하루 강수량 합계(mm)",
     yaxis_title="따릉이 대여 건수(건)",
-    height=600,
+    height=570,
     hovermode="closest",
+    legend=dict(
+        orientation="h",
+        y=1.12,
+        x=0
+    ),
+    margin=dict(
+        l=20,
+        r=25,
+        t=85,
+        b=65
+    ),
     xaxis=dict(
-        rangemode="tozero"
+        rangemode="tozero",
+        gridcolor="#E8EDF3"
     ),
     yaxis=dict(
         tickformat=",d",
-        rangemode="tozero"
-    ),
-    legend=dict(
-        orientation="h",
-        y=1.12
+        rangemode="tozero",
+        gridcolor="#E8EDF3"
     )
 )
 
@@ -474,69 +639,96 @@ st.plotly_chart(
     use_container_width=True
 )
 
-st.subheader("강수량 회귀분석 결과")
 
-a, b, c, d = st.columns(4)
+# ---------------------------------------------------------
+# 강수량 회귀분석 결과
+# ---------------------------------------------------------
+st.markdown("**강수량과 대여 건수의 회귀분석 결과**")
 
-a.metric(
-    "기울기",
+r1, r2, r3, r4 = st.columns(4)
+
+r1.metric(
+    "회귀계수(기울기)",
     f"{rain_slope:,.2f}"
 )
 
-b.metric(
+r2.metric(
     "절편",
     f"{rain_intercept:,.2f}"
 )
 
-c.metric(
+r3.metric(
     "상관계수",
     f"{rain_r:.3f}"
 )
 
-d.metric(
+r4.metric(
     "결정계수 R²",
     f"{rain_r2:.3f}"
 )
 
+if rain_slope < 0:
+    rain_trend = (
+        f"강수량이 1mm 증가할 때 회귀선의 예측 대여 건수는 "
+        f"약 {abs(rain_slope):,.0f}건 감소하는 관계입니다."
+    )
+elif rain_slope > 0:
+    rain_trend = (
+        f"강수량이 1mm 증가할 때 회귀선의 예측 대여 건수는 "
+        f"약 {abs(rain_slope):,.0f}건 증가하는 관계입니다."
+    )
+else:
+    rain_trend = "강수량과 대여 건수 사이에 선형적인 변화가 거의 없습니다."
+
 st.info(
-    f"회귀식: 대여 건수 = {rain_slope:,.2f} × 강수량 "
-    f"+ {rain_intercept:,.2f}\n\n"
-    f"상관계수는 {rain_r:.3f}으로 "
-    f"{'음의' if rain_r < 0 else '양의'} 상관관계를 보입니다.\n\n"
-    f"결정계수 R²은 {rain_r2:.3f}으로, "
-    f"강수량이 대여 건수 변동의 약 {rain_r2 * 100:.1f}%를 설명합니다."
+    f"회귀식: 대여 건수 예측값 = "
+    f"{rain_slope:,.2f} × 강수량(mm) + {rain_intercept:,.2f}\n\n"
+    f"상관계수는 {rain_r:.3f}입니다. {rain_trend} "
+    f"결정계수 R²={rain_r2:.3f}이므로 강수량 하나로 설명되는 "
+    f"대여 건수 변동은 약 {rain_r2 * 100:.1f}%입니다. "
+    "따라서 강수량만으로 따릉이 대여 건수를 충분히 설명할 수 없습니다."
 )
 
 
-# ==========================================
-# 결과 해석 및 한계
-# ==========================================
-
+# =========================================================
+# 그래프 해석 시 주의할 점
+# =========================================================
 st.divider()
-st.header("3. 분석 결과 이해하기")
 
-st.markdown("""
-### 그래프에서 알 수 있는 점
+st.header("3. 그래프를 해석할 때 주의할 점")
 
-1. 날짜별 그래프를 통해 날짜에 따른 따릉이 대여 건수의 변화 추세를 확인할 수 있습니다.
-2. 강수량 산점도를 통해 비가 많이 오는 날과 적게 오는 날의 대여 건수를 비교할 수 있습니다.
-3. 회귀선의 기울기가 음수라면 강수량이 많아질수록 대여 건수가 감소하는 경향을 뜻합니다.
+st.markdown(
+    """
+    - **상관관계와 인과관계는 다릅니다.** 회귀분석에서 음의 관계가 나타났다고 해서 비만이 대여량 감소의 원인이라고 확정할 수는 없습니다.
+    - **강수량이 없는 날짜는 0mm로 처리하지 않았습니다.** 관측값이 확인되지 않는 날짜는 결측으로 남겼습니다.
+    - **시간별 관측 공백이 있을 수 있습니다.** 하루 중 일부 시간의 강수량 자료가 누락되었다면 실제 하루 강수량 합계와 차이가 날 수 있습니다.
+    - **다른 영향 요인도 있습니다.** 기온, 요일, 주말·공휴일, 계절 등도 대여 건수에 영향을 줄 수 있지만 이번 단순 회귀분석에는 포함하지 않았습니다.
+    - **이상치는 임의로 삭제하지 않았습니다.** 실제 관측값일 수 있으므로 그래프에 유지했습니다.
+    """
+)
 
-### 분석의 한계
+with st.expander("분석에 사용된 데이터 파일"):
+    st.write(
+        f"따릉이 데이터: `{os.path.basename(bike_path)}`"
+    )
 
-- 회귀분석은 상관관계를 보여 주며 인과관계를 증명하지는 않습니다.
-- 기온, 요일, 주말, 공휴일 등 다른 요인은 이번 분석에 포함하지 않았습니다.
-- 시간별 강수량 관측이 빠진 날짜는 분석에서 제외됩니다.
-- 이상치는 실제 관측값일 가능성이 있어 임의로 삭제하지 않았습니다.
-""")
+    st.write(
+        f"강수량 데이터: `{os.path.basename(rain_path)}`"
+    )
 
-with st.expander("사용한 데이터 파일 확인"):
-    st.write("따릉이 파일:", os.path.basename(bike_path))
-    st.write("강수량 파일:", os.path.basename(rain_path))
-    st.write("따릉이 날짜 수:", len(bike))
-    st.write("강수량 자료 날짜 수:", len(rain_daily))
-    st.write("회귀분석에 사용한 날짜 수:", len(rain_valid))
+    st.write(
+        f"따릉이 자료 날짜 수: {len(bike):,}일"
+    )
+
+    st.write(
+        f"강수량 자료 날짜 수: {len(rain_daily):,}일"
+    )
+
+    st.write(
+        f"강수량 회귀분석에 사용한 날짜 수: {len(rain_valid):,}일"
+    )
 
 st.caption(
-    "분석 방법: 최소제곱법을 이용한 단순 선형회귀분석"
+    "분석 방법: 최소제곱법을 이용한 단순 선형회귀. "
+    "날짜별 추세 분석과 강수량-대여량 관계 분석은 서로 다른 회귀모형입니다."
 )
