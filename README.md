@@ -14,8 +14,7 @@
 - 21025 전민건: 나는 처음 이 주제를 접할 때 날씨가 자전거 이용량에 당연히 영항을 줄것이라 생각하지만 더 정확한 데이터값이 얼마나 되는지 알아보기 위해 이 주제를 모둠원과 같이 상의하여 선정하였고 탐구해보려고 합니다.
 
 ## 데이터
-- 출처(주소):서울특별시, 공공 데이터서울시 공공자전거 따릉이 일별 대여소별 거치수량: https://data.seoul.go.kr/dataList/OA-22223/F/1/datasetView.do
-기상청, 종관기상관측(ASOS) 자료: https://data.kma.go.kr/data/grnd/selectAsosRltmList.do
+- 출처(주소):서울특별시, 공공 데이터서울시 공공자전거 따릉이 일별 대여소별 거치수량: https://data.seoul.go.kr/dataList/OA-22223/F/1/datasetView.do 종관기상관측(ASOS) 자료: https://data.kma.go.kr/data/grnd/selectAsosRltmList.do
 - 기간·행 수·열 수:2026년 1월 1일 ~ 2026년 6월 30일, 30행 62열, 181행 2열
 - 사용한 열:서울특별시, 공공자전거 따릉이 대여이력 정보: 따릉이 대여일시, 종관기상관측(ASOS) 자료: 강수량
 두 데이터의 날짜와 시간을 기준으로 결합할 예정
